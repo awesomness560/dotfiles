@@ -91,3 +91,12 @@ vim.keymap.set("n", "<C-n>", function()
   end
   vim.cmd("colorscheme " .. schemes[1])
 end, { desc = "Next colorscheme" })
+
+-- Put back Neovim's default <C-l> (saved in options.lua) so it clears multicursors.
+-- LazyVim maps it to "go to right window"; use <C-w>l for that instead.
+local default_ctrl_l = vim.g.nvim_default_ctrl_l
+if default_ctrl_l and not vim.tbl_isempty(default_ctrl_l) then
+  vim.fn.mapset("n", false, default_ctrl_l)
+else
+  pcall(vim.keymap.del, "n", "<C-l>")
+end

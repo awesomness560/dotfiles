@@ -3,6 +3,11 @@ use = "pirafrank/what-size"
 rev = "1cb456f"
 hash = "7699acf73a1079f8a4afef5cec84ce73"
 
+[[plugin.deps]]
+use = "yazi-rs/plugins:mount"
+rev = "0f28df2"
+hash = "dbfc342600993eefbb055bff145fa22a"
+
 [[flavor.deps]]
 use = "yazi-rs/flavors:catppuccin-mocha"
 rev = "1183892"

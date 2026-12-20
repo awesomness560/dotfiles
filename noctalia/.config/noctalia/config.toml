@@ -1,0 +1,2 @@
+[shell.greeter_sync]
+privilege_command = "alacritty -e pkexec"

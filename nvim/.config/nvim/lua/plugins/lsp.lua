@@ -16,6 +16,9 @@ return {
             },
           },
         },
+        -- julials = {
+        --   mason = false,
+        -- },
       },
     },
   },

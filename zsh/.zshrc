@@ -36,6 +36,7 @@ alias lt='ls --tree'
 
 # alias yazi="kitty --class yazi -e yazi"
 # alias nvim="kitty --class nvim -e nvim"
+alias mvim="NVIM_APPNAME=nvim-min nvim"
 
 # Set-up FZF key bindings (CTRL R for fuzzy history finder)
 source <(fzf --zsh)

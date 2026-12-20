@@ -8,17 +8,21 @@
 // Don't add any and you get exactly what you asked for.
 // ---------------------------------------------------------------
 
-workspace "1"
-workspace "2"
-workspace "3"
-workspace "4"
-workspace "5"
-workspace "6"
+workspace "1" { open-on-output "eDP-2"; }
+workspace "2" { open-on-output "eDP-2"; }
+workspace "3" { open-on-output "eDP-2"; }
+workspace "4" { open-on-output "eDP-2"; }
+workspace "5" { open-on-output "eDP-2"; }
+workspace "6" { open-on-output "eDP-2"; }
 
 // ---------------------------------------------------------------
 
 environment {
     EDITOR "nvim"
+}
+
+hotkey-overlay {
+  skip-at-startup
 }
 
 input {
@@ -54,6 +58,7 @@ layout {
 }
 
 spawn-at-startup "noctalia"
+spawn-at-startup "/home/srang/.local/bin/system_upgrade_time.sh"
 
 prefer-no-csd
 screenshot-path "~/Pictures/Screenshots/Screenshot-%Y%m%d-%H%M%S.png"
@@ -87,6 +92,7 @@ layer-rule {
 window-rule {
     match app-id="^zen$"
     match app-id="^vesktop$"
+    match app-id="^discord$"
     match app-id="^Godot$"
     match app-id="^Music Parry"
     default-column-width { proportion 1.0; }
@@ -160,8 +166,8 @@ binds {
     Mod+Down  { focus-window-down; }
     Mod+H     { focus-column-left; }
     Mod+L     { focus-column-right; }
-    Mod+K     { focus-window-up; }
-    Mod+J     { focus-window-down; }
+    Mod+J { focus-window-or-workspace-down; }
+    Mod+K { focus-window-or-workspace-up; }
 
     // Move window within the strip
     Mod+Ctrl+Left  { move-column-left; }
@@ -223,3 +229,6 @@ binds {
     XF86MonBrightnessUp   allow-when-locked=true { spawn-sh "noctalia msg brightness-up"; }
     XF86MonBrightnessDown allow-when-locked=true { spawn-sh "noctalia msg brightness-down"; }
 }
+
+
+include "noctalia.kdl"

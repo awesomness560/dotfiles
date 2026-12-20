@@ -2,3 +2,12 @@
 on = ["i"]
 run = "plugin hover-size"
 desc = "Calc size of hovered directory"
+
+[[mgr.prepend_keymap]]
+on = "M"
+run = "plugin mount"
+
+[[mgr.prepend_keymap]]
+on = "T"
+run = "shell --orphan kitty"
+desc = "Open kitty at current directory"
