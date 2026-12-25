@@ -34,9 +34,7 @@ map("n", "<C-h>", "<C-w>h")
 map("n", "<C-j>", "<C-w>j")
 map("n", "<C-k>", "<C-w>k")
 -- <C-l> left unmapped: it clears multicursors. Use <C-w>l to go right.
-map("n", "<S-h>", "<cmd>bprevious<CR>")
-map("n", "<S-l>", "<cmd>bnext<CR>")
-map("n", "<leader>bb", "<C-^>")
+-- <S-h> / <S-l>, <leader>1-9, <BS>, <leader>bb, <leader>bo: see "File list" below
 map("n", "<leader>bd", "<cmd>bdelete<CR>")
 map({ "n", "i", "v" }, "<C-s>", "<Esc><cmd>w<CR>", { desc = "Save file" })
 
@@ -97,9 +95,13 @@ map("n", "<A-K>", shift_normal(pull), { desc = "Pull line and everything below u
 map("x", "<A-J>", shift_visual(push), { desc = "Push selection and everything below down" })
 map("x", "<A-K>", shift_visual(pull), { desc = "Pull selection and everything below up" })
 
--- Side terminal: <C-/> opens a shell on the right, press again to hide it.
--- The shell keeps running while hidden. <A-x> leaves terminal mode.
-local term = { buf = nil, win = nil }
+-- Side terminal: <C-/> follows what's on screen. Terminal hidden: open it and
+-- put you in it. Visible but you're in the code: jump into it. You're in it:
+-- hide it and go back to the code. The shell keeps running while hidden.
+-- <C-h> in the terminal goes back to the code and leaves it showing.
+-- <A-x> leaves terminal mode (to scroll or copy output).
+local term = { buf = nil, win = nil, width = nil }
+local zoom = { tab = nil } -- see "Zoom" below
 
 -- A terminal shown in a split inherits the code window's line numbers, sign
 -- column and scrolloff, which shrink it and make the shell's text shift and
@@ -115,14 +117,27 @@ local function set_term_win_opts(win)
 end
 
 local function toggle_term()
-  if term.win and vim.api.nvim_win_is_valid(term.win) then
+  -- While zoomed, <C-/> first un-zooms, then hides the terminal as usual.
+  if zoom.tab and vim.api.nvim_tabpage_is_valid(zoom.tab) then
+    pcall(vim.cmd, "tabclose " .. vim.api.nvim_tabpage_get_number(zoom.tab))
+    zoom.tab = nil
+  end
+  local visible = term.win and vim.api.nvim_win_is_valid(term.win)
+  if visible and vim.api.nvim_get_current_win() ~= term.win then
+    vim.api.nvim_set_current_win(term.win)
+    vim.cmd("startinsert")
+    return
+  end
+  if visible then
+    term.width = vim.api.nvim_win_get_width(term.win) -- reopen at the size you left it
     vim.api.nvim_win_hide(term.win)
     term.win = nil
     return
   end
   vim.cmd("botright vsplit")
   term.win = vim.api.nvim_get_current_win()
-  vim.api.nvim_win_set_width(term.win, math.floor(vim.o.columns * 0.5))
+  local width = term.width or math.floor(vim.o.columns * 0.5)
+  vim.api.nvim_win_set_width(term.win, math.max(20, math.min(width, vim.o.columns - 20)))
   if term.buf and vim.api.nvim_buf_is_valid(term.buf) then
     vim.api.nvim_win_set_buf(term.win, term.buf)
   else
@@ -152,6 +167,38 @@ end
 map({ "n", "t" }, "<C-/>", toggle_term, { desc = "Toggle side terminal" })
 map({ "n", "t" }, "<C-_>", toggle_term, { desc = "Toggle side terminal (terminal fallback)" })
 map("t", "<A-x>", [[<C-\><C-n>]], { desc = "Leave terminal mode" })
+map("t", "<C-h>", [[<C-\><C-n><C-w>h]], { desc = "Back to the code (terminal stays open)" })
+
+-- Zoom: <A-z> makes the current window (the terminal, or a code split) fill
+-- the screen for a moment; <A-z> again puts everything back exactly as it was.
+-- Works while typing in the terminal. <leader>wm does the same in normal mode
+-- (LazyVim's key). Behind the scenes it's a full-screen tab, so the original
+-- layout is never touched; the tab bar is kept hidden.
+vim.o.showtabline = 0
+local function zoom_toggle()
+  local term_mode = vim.fn.mode() == "t"
+  if zoom.tab and vim.api.nvim_tabpage_is_valid(zoom.tab) then
+    pcall(vim.cmd, "tabclose " .. vim.api.nvim_tabpage_get_number(zoom.tab))
+    zoom.tab = nil
+  else
+    local wins = vim.tbl_filter(function(w)
+      return vim.api.nvim_win_get_config(w).relative == ""
+    end, vim.api.nvim_tabpage_list_wins(0))
+    if #wins < 2 then
+      return -- already full screen
+    end
+    vim.cmd("tab split")
+    zoom.tab = vim.api.nvim_get_current_tabpage()
+    if vim.bo.buftype == "terminal" then
+      set_term_win_opts(vim.api.nvim_get_current_win())
+    end
+  end
+  if term_mode and vim.bo.buftype == "terminal" then
+    vim.cmd("startinsert")
+  end
+end
+map({ "n", "t" }, "<A-z>", zoom_toggle, { desc = "Zoom window" })
+map("n", "<leader>wm", zoom_toggle, { desc = "Zoom window" })
 
 -- Zen toggle: hide line numbers, sign column and statusline.
 local zen = false
@@ -212,9 +259,7 @@ local function session_file()
 end
 local session_group = vim.api.nvim_create_augroup("MinSession", { clear = true })
 
-vim.api.nvim_create_autocmd("VimLeavePre", {
-  group = session_group,
-  callback = function()
+local function session_save()
     local has_files = false
     for _, b in ipairs(vim.api.nvim_list_bufs()) do
       if vim.bo[b].buflisted and vim.bo[b].buftype == "" and vim.api.nvim_buf_get_name(b) ~= "" then
@@ -234,8 +279,119 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
     end
     vim.fn.mkdir(session_dir, "p")
     vim.cmd("mksession! " .. vim.fn.fnameescape(session_file()))
-  end,
-})
+end
+vim.api.nvim_create_autocmd("VimLeavePre", { group = session_group, callback = session_save })
+
+-- Projects: every folder with a saved session, most recently used first.
+-- p on the start screen or <leader>qS anywhere opens the list; picking one
+-- saves the current project, then switches mvim to that folder and restores
+-- its session in place. <C-d> in the list forgets a project.
+local function session_list()
+  local out = {}
+  if vim.fn.isdirectory(session_dir) == 0 then
+    return out
+  end
+  for name, kind in vim.fs.dir(session_dir) do
+    if kind == "file" and name:match("%.vim$") then
+      local path = name:gsub("%.vim$", ""):gsub("%%", "/")
+      local stat = vim.uv.fs_stat(session_dir .. name)
+      if stat and vim.fn.isdirectory(path) == 1 then
+        out[#out + 1] = { path = path, file = session_dir .. name, mtime = stat.mtime.sec }
+      end
+    end
+  end
+  table.sort(out, function(a, b)
+    return a.mtime > b.mtime
+  end)
+  return out
+end
+
+local function ago(sec)
+  local d = os.time() - sec
+  if d < 90 then
+    return "just now"
+  elseif d < 3600 then
+    return math.floor(d / 60) .. " min ago"
+  elseif d < 86400 then
+    return math.floor(d / 3600) .. "h ago"
+  elseif d < 2 * 86400 then
+    return "yesterday"
+  elseif d < 14 * 86400 then
+    return math.floor(d / 86400) .. " days ago"
+  end
+  return os.date("%b %d", sec)
+end
+
+local function project_switch(item)
+  for _, b in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_valid(b) and vim.bo[b].modified and vim.bo[b].buftype == "" then
+      vim.notify("Save or discard your changes first (" .. vim.fn.fnamemodify(vim.api.nvim_buf_get_name(b), ":t") .. ")", vim.log.levels.WARN)
+      return
+    end
+  end
+  session_save()
+  if term.win and vim.api.nvim_win_is_valid(term.win) then
+    pcall(vim.api.nvim_win_hide, term.win)
+    term.win = nil
+  end
+  pcall(vim.cmd, "silent! only")
+  for _, b in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_valid(b) and vim.bo[b].buflisted and vim.bo[b].buftype == "" then
+      pcall(vim.api.nvim_buf_delete, b, {})
+    end
+  end
+  vim.cmd("cd " .. vim.fn.fnameescape(item.path))
+  vim.cmd("silent! source " .. vim.fn.fnameescape(item.file))
+end
+
+local function project_items()
+  local items = {}
+  for _, sv in ipairs(session_list()) do
+    local name = vim.fn.fnamemodify(sv.path, ":t")
+    items[#items + 1] = {
+      text = ("%-18s %-34s %s"):format(name, vim.fn.fnamemodify(sv.path, ":~"), ago(sv.mtime)),
+      path = sv.path,
+      file = sv.file,
+    }
+  end
+  return items
+end
+
+local function projects_pick()
+  local items = project_items()
+  if #items == 0 then
+    vim.notify("No saved projects yet: quit mvim in a folder with files open to save one")
+    return
+  end
+  local pick = require("mini.pick")
+  pick.start({
+    source = {
+      name = "Projects",
+      items = items,
+      choose = function(item)
+        if item then
+          vim.schedule(function()
+            project_switch(item)
+          end)
+        end
+      end,
+    },
+    mappings = {
+      forget = {
+        char = "<C-d>",
+        func = function()
+          local m = pick.get_picker_matches()
+          local cur = m and m.current
+          if cur and cur.file then
+            os.remove(cur.file)
+            pick.set_picker_items(project_items())
+          end
+        end,
+      },
+    },
+  })
+end
+map("n", "<leader>qS", projects_pick, { desc = "Switch project (saved sessions)" })
 
 -- Keys sheet: <leader>? (or ? on the start screen) shows the keys worth
 -- remembering. When you add a mapping you want listed, add a line to KEYS.
@@ -249,6 +405,11 @@ local KEYS = {
     { "Q   <C-l>", "add cursor / clear cursors" },
   } },
   { "code", {
+    { "<C-Space>", "complete (insert mode; after obj. = members)" },
+    { "<C-k>", "signature on the bottom line (insert)" },
+    { "gd   K", "definition / docs" },
+    { "grr", "every use of this name" },
+    { "<leader>ca", "code action (fixes, imports)" },
     { "<CR> <BS>", "grow / shrink selection" },
     { "<leader>cr", "rename" },
     { "<leader>cv", "extract / inline variable" },
@@ -256,12 +417,24 @@ local KEYS = {
     { "<leader>cs", "split / join list" },
   } },
   { "moving around", {
-    { "<S-h> <S-l>", "previous / next buffer" },
+    { "<S-h> <S-l>", "previous / next file" },
+    { "<leader>1-9", "go to file N" },
+    { "<BS>", "back to the file you were just in" },
+    { "<leader>bb", "edit file list (reorder / close)" },
+    { "<leader>bo", "close all other files" },
     { "<leader>ub", "pin buffer list" },
-    { "<C-/>", "side terminal" },
+    { "<C-/>", "terminal: open / jump in / hide" },
+    { "<C-h>", "terminal -> code (terminal stays)" },
     { "<A-x>", "leave terminal mode" },
-    { "gd   K", "definition / docs" },
+    { "<A-z>", "zoom window (terminal or code)" },
     { "]d  <leader>cl", "next problem / lint file" },
+  } },
+  { "search", {
+    { "<leader>sb", "lines in this file" },
+    { "<leader>ss  sS", "symbols: this file / project" },
+    { "<leader>sg", "text in project" },
+    { "<leader><space>  ,", "files / open files" },
+    { "<leader>qS", "switch project" },
   } },
   { "view", {
     { "<leader>uz", "zen mode" },
@@ -270,6 +443,7 @@ local KEYS = {
   { "start screen", {
     { "1-5", "open recent file" },
     { "s", "restore session" },
+    { "p", "projects" },
   } },
 }
 local sheet = { win = nil }
@@ -536,6 +710,13 @@ local function dash_render()
       vim.cmd("silent! source " .. vim.fn.fnameescape(sfile))
     end
   end
+  if #session_list() > 0 then
+    if vim.fn.filereadable(sfile) == 0 then
+      add()
+    end
+    add(dash_keyed("projects", nil, "p"))
+    keys.p = projects_pick
+  end
 
   add()
   add()
@@ -670,6 +851,32 @@ end, { desc = "Toggle fold here" })
 -- Buffer list: a small popup in the top-right corner that appears for a moment
 -- when you switch buffers (<S-h>/<S-l>, picker, gd, ...) and hides itself.
 -- It never shows while you're typing. <leader>ub keeps it on screen.
+-- File list: one stable order (the order you opened files in) that only
+-- changes when you change it. Everything that shows or steps through open
+-- files uses this order, so positions stay where your memory expects them.
+local buforder = {}
+local function buf_ok(b)
+  return vim.api.nvim_buf_is_valid(b) and vim.bo[b].buflisted and vim.bo[b].buftype == ""
+    and vim.api.nvim_buf_get_name(b) ~= ""
+end
+local function order_sync()
+  local seen, out = {}, {}
+  for _, b in ipairs(buforder) do
+    if buf_ok(b) and not seen[b] then
+      seen[b] = true
+      out[#out + 1] = b
+    end
+  end
+  for _, b in ipairs(vim.api.nvim_list_bufs()) do
+    if buf_ok(b) and not seen[b] then
+      seen[b] = true
+      out[#out + 1] = b
+    end
+  end
+  buforder = out
+  return out
+end
+
 local bufbar = { win = nil, buf = nil, pinned = false, timer = vim.uv.new_timer() }
 local bufbar_ns = vim.api.nvim_create_namespace("min_bufbar")
 
@@ -681,16 +888,16 @@ local function bufbar_hide()
   bufbar.win = nil
 end
 
-local function bufbar_show()
+local function bufbar_show(bufs)
   local cur = vim.api.nvim_get_current_buf()
   local lines, cur_line, width = {}, nil, 0
-  for _, b in ipairs(vim.api.nvim_list_bufs()) do
-    if vim.bo[b].buflisted then
+  for _, b in ipairs(bufs or order_sync()) do
+    if vim.api.nvim_buf_is_valid(b) and vim.bo[b].buflisted then
       local name = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(b), ":t")
       if name == "" then
         name = "[No Name]"
       end
-      local line = " " .. name .. (vim.bo[b].modified and " +" or "") .. " "
+      local line = " " .. (#lines + 1) .. "  " .. name .. (vim.bo[b].modified and " +" or "") .. " "
       table.insert(lines, line)
       width = math.max(width, vim.fn.strdisplaywidth(line))
       if b == cur then
@@ -774,6 +981,178 @@ map("n", "<leader>ub", function()
     bufbar_hide()
   end
 end, { desc = "Pin buffer list" })
+
+-- File list keys (the popup shows the numbers):
+--   <S-h> / <S-l>   previous / next file in the list
+--   <leader>1-9     go straight to file N
+--   <BS>            back to the file you were just in
+--   <leader>bo      close all other files (unsaved ones stay)
+--   <leader>bb      edit the list: reorder lines with <A-j>/<A-k>, dd closes a
+--                   file, Enter opens one, typing a path adds it; q / Esc applies
+local function order_go(i)
+  local list = order_sync()
+  if list[i] then
+    vim.api.nvim_set_current_buf(list[i])
+  end
+end
+-- <BS> should return to the file you were in *before* you started stepping,
+-- not to the file you stepped past. So only the first step of a run updates
+-- "the file you were just in"; a step from a file you only passed through
+-- (didn't move the cursor or edit) keeps it.
+local stepping = { buf = nil, tick = nil, pos = nil }
+local function order_step(dir)
+  local list = order_sync()
+  if #list == 0 then
+    return
+  end
+  local cur, idx = vim.api.nvim_get_current_buf(), nil
+  for i, b in ipairs(list) do
+    if b == cur then
+      idx = i
+    end
+  end
+  local passing = stepping.buf == cur and stepping.tick == vim.b[cur].changedtick
+    and vim.deep_equal(stepping.pos, vim.api.nvim_win_get_cursor(0))
+  idx = idx or (dir > 0 and 0 or 1) -- from a non-file window: <S-l> -> first, <S-h> -> last
+  local target = list[(idx - 1 + dir) % #list + 1]
+  if passing then
+    vim.cmd("keepalt buffer " .. target)
+  else
+    vim.api.nvim_set_current_buf(target)
+  end
+  stepping.buf, stepping.tick, stepping.pos = target, vim.b[target].changedtick, vim.api.nvim_win_get_cursor(0)
+end
+map("n", "<S-h>", function()
+  order_step(-1)
+end, { desc = "Previous file in list" })
+map("n", "<S-l>", function()
+  order_step(1)
+end, { desc = "Next file in list" })
+for i = 1, 9 do
+  map("n", "<leader>" .. i, function()
+    order_go(i)
+  end, { desc = "Go to file " .. i })
+end
+map("n", "<BS>", function()
+  local alt = vim.fn.bufnr("#")
+  if alt > 0 and buf_ok(alt) then
+    vim.api.nvim_set_current_buf(alt)
+  end
+end, { desc = "Back to the file you were just in" })
+
+map("n", "<leader>bo", function()
+  local cur, kept = vim.api.nvim_get_current_buf(), 0
+  for _, b in ipairs(order_sync()) do
+    if b ~= cur then
+      if vim.bo[b].modified then
+        kept = kept + 1
+      else
+        pcall(vim.cmd, "bdelete " .. b)
+      end
+    end
+  end
+  if kept > 0 then
+    vim.notify(kept .. " unsaved file(s) left open", vim.log.levels.WARN)
+  end
+end, { desc = "Close other files" })
+
+map("n", "<leader>bb", function()
+  local list = order_sync()
+  local by_path, lines = {}, {}
+  for _, b in ipairs(list) do
+    local p = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(b), ":~:.")
+    by_path[p] = b
+    lines[#lines + 1] = p
+  end
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.bo[buf].bufhidden = "wipe"
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  local footer = " <A-j>/<A-k> move · dd close · Enter open "
+  local width = vim.fn.strdisplaywidth(footer) + 2
+  for _, l in ipairs(lines) do
+    width = math.max(width, vim.fn.strdisplaywidth(l) + 8)
+  end
+  width = math.min(width, vim.o.columns - 4)
+  local height = math.min(math.max(#lines, 1), vim.o.lines - 6)
+  local win = vim.api.nvim_open_win(buf, true, {
+    relative = "editor",
+    style = "minimal",
+    border = "rounded",
+    title = " files ",
+    title_pos = "center",
+    footer = footer,
+    footer_pos = "center",
+    width = width,
+    height = height,
+    row = math.max(0, math.floor((vim.o.lines - height) / 2) - 1),
+    col = math.max(0, math.floor((vim.o.columns - width) / 2)),
+  })
+  vim.wo[win].number = true -- line numbers = positions, same as <leader>1-9
+  vim.wo[win].winhighlight =
+    "NormalFloat:Normal,FloatBorder:MinDashFoot,FloatTitle:MinDashDim,FloatFooter:MinDashFoot,LineNr:MinDashKey"
+
+  local done = false
+  local function apply(open_line)
+    if done then
+      return
+    end
+    done = true
+    local new, seen = {}, {}
+    for _, l in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
+      local p = vim.trim(l)
+      if p ~= "" then
+        local b = by_path[p]
+        if not b and vim.fn.filereadable(vim.fn.expand(p)) == 1 then
+          b = vim.fn.bufadd(vim.fn.expand(p))
+          vim.bo[b].buflisted = true
+        end
+        if b and not seen[b] then
+          seen[b] = true
+          new[#new + 1] = b
+        end
+      end
+    end
+    if vim.api.nvim_win_is_valid(win) then
+      pcall(vim.api.nvim_win_close, win, true)
+    end
+    local kept = 0
+    for _, b in ipairs(list) do
+      if not seen[b] and vim.api.nvim_buf_is_valid(b) then
+        if vim.bo[b].modified then
+          kept = kept + 1
+          new[#new + 1] = b
+        else
+          pcall(vim.cmd, "bdelete " .. b)
+        end
+      end
+    end
+    buforder = new
+    if kept > 0 then
+      vim.notify(kept .. " unsaved file(s) kept open", vim.log.levels.WARN)
+    end
+    if open_line then
+      local target = by_path[open_line] or vim.fn.bufnr(vim.fn.expand(open_line))
+      if target and target > 0 and vim.api.nvim_buf_is_valid(target) then
+        vim.api.nvim_set_current_buf(target)
+      end
+    end
+  end
+  for _, k in ipairs({ "q", "<Esc>" }) do
+    vim.keymap.set("n", k, function()
+      apply(nil)
+    end, { buffer = buf, nowait = true, silent = true })
+  end
+  vim.keymap.set("n", "<CR>", function()
+    apply(vim.trim(vim.api.nvim_get_current_line()))
+  end, { buffer = buf, nowait = true, silent = true })
+  vim.api.nvim_create_autocmd("WinLeave", {
+    buffer = buf,
+    once = true,
+    callback = function()
+      apply(nil)
+    end,
+  })
+end, { desc = "Edit file list" })
 
 -- ==========================================================================
 -- 2. Bootstrap lazy.nvim
@@ -870,7 +1249,7 @@ require("lazy").setup({
 		"williamboman/mason-lspconfig.nvim",
 		dependencies = { "williamboman/mason.nvim", "neovim/nvim-lspconfig" },
 		opts = {
-			ensure_installed = { "clangd", "pyright", "rust_analyzer" },
+			ensure_installed = { "clangd", "pyright", "ruff", "rust_analyzer" },
 		},
 	},
 
@@ -900,6 +1279,39 @@ require("lazy").setup({
 			{ "<leader>ff", "<cmd>Pick files<CR>", desc = "Find files" },
 			{ "<leader>,", "<cmd>Pick buffers<CR>", desc = "Switch buffer" },
 			{ "<leader>sg", "<cmd>Pick grep_live<CR>", desc = "Live grep" },
+		},
+	},
+	-- Extra pickers for mini.pick: search this file's lines, and symbols
+	{
+		"echasnovski/mini.extra",
+		dependencies = { "echasnovski/mini.pick" },
+		opts = {},
+		keys = {
+			{
+				"<leader>sb",
+				function()
+					require("mini.extra").pickers.buf_lines({ scope = "current" })
+				end,
+				desc = "Search this file",
+			},
+			{
+				"<leader>ss",
+				function()
+					require("mini.extra").pickers.lsp({ scope = "document_symbol" })
+				end,
+				desc = "Symbols in this file",
+			},
+			{
+				"<leader>sS",
+				function()
+					local extra = require("mini.extra")
+					-- Live version searches as you type; older mini.extra only has the plain one
+					if not pcall(extra.pickers.lsp, { scope = "workspace_symbol_live" }) then
+						extra.pickers.lsp({ scope = "workspace_symbol" })
+					end
+				end,
+				desc = "Symbols in project",
+			},
 		},
 	},
 	-- Auto-close brackets, braces, and quotes
@@ -1012,6 +1424,48 @@ map("n", "<leader>xx", vim.diagnostic.setqflist, { desc = "All diagnostics list"
 map("n", "<leader>xq", "<cmd>cclose<CR>", { desc = "Close diagnostics list" })
 map("n", "gd", vim.lsp.buf.definition, { desc = "Go to definition" })
 map("n", "K", vim.lsp.buf.hover, { desc = "Hover docs" })
+map({ "n", "x" }, "<leader>ca", vim.lsp.buf.code_action, { desc = "Code action" })
+
+-- Lists that ask you to choose (code actions and the like) use the same
+-- picker as everything else.
+vim.ui.select = function(items, opts, on_choice)
+  return require("mini.pick").ui_select(items, opts, on_choice)
+end
+
+-- Per language server, once it attaches to a file:
+--  * completion only ever runs when you press <C-Space> (never by itself)
+--  * ruff only adds lint fixes and import sorting; hover stays pyright's
+vim.api.nvim_create_autocmd("LspAttach", {
+  group = vim.api.nvim_create_augroup("MinLsp", { clear = true }),
+  callback = function(args)
+    local client = vim.lsp.get_client_by_id(args.data.client_id)
+    if not client then
+      return
+    end
+    if client.name == "ruff" then
+      client.server_capabilities.hoverProvider = false
+    end
+    if client:supports_method("textDocument/completion") then
+      vim.lsp.completion.enable(true, client.id, args.buf, { autotrigger = false })
+    end
+  end,
+})
+
+-- Pyright: use the project's own virtualenv (.venv, as uv makes, or venv) when
+-- there is one, so installed packages are known and complete properly.
+vim.lsp.config("pyright", {
+  on_init = function(client)
+    local root = client.root_dir or vim.fn.getcwd()
+    for _, name in ipairs({ ".venv", "venv" }) do
+      local py = root .. "/" .. name .. "/bin/python"
+      if vim.uv.fs_stat(py) then
+        client.settings = vim.tbl_deep_extend("force", client.settings or {}, { python = { pythonPath = py } })
+        client:notify("workspace/didChangeConfiguration", { settings = client.settings })
+        return
+      end
+    end
+  end,
+})
 
 -- Rename the symbol under the cursor (<leader>cr, same as LazyVim).
 -- With an LSP it renames everywhere in the project; without one it renames
@@ -1403,10 +1857,130 @@ map("n", "<leader>cs", function()
   vim.api.nvim_buf_set_text(0, a, b, c2, d, new)
   vim.api.nvim_win_set_cursor(0, { a + 1, b })
 end, { desc = "Split / join" })
--- On-demand LSP autocomplete (silent until you press <C-Space> in Insert mode)
-opt.completeopt = { "menu", "menuone", "noinsert" }
-map("i", "<C-Space>", "<C-x><C-o>", { desc = "Trigger LSP autocomplete" })
-map("i", "<C-@>", "<C-x><C-o>", { desc = "Trigger LSP autocomplete (terminal fallback)" })
+-- Completion, only when you ask: <C-Space> in insert mode. Uses the language
+-- server when there is one (falls back to words in the file), matches fuzzily
+-- (cfg finds load_config), and shows the highlighted item's docs beside the
+-- menu. After a dot (obj.<C-Space>) it lists the object's members.
+opt.completeopt = { "menu", "menuone", "noinsert", "popup", "fuzzy" }
+local function complete()
+  if #vim.lsp.get_clients({ bufnr = 0, method = "textDocument/completion" }) > 0 then
+    vim.lsp.completion.get()
+  else
+    vim.api.nvim_feedkeys(vim.keycode("<C-n>"), "n", false)
+  end
+end
+map("i", "<C-Space>", complete, { desc = "Complete" })
+map("i", "<C-@>", complete, { desc = "Complete (terminal fallback)" })
+
+-- Signature, quietly: <C-k> in insert mode shows the function's signature on
+-- the bottom line (where messages go), with the argument you're on
+-- highlighted. It follows you through the arguments and clears itself when
+-- you leave the call's brackets or insert mode. Nothing covers your code.
+local sig = { active = false, pending = false, again = false }
+-- Name of the call you're typing in (pyright's signature leaves it out).
+local function sig_call_name()
+  local line = vim.api.nvim_get_current_line():sub(1, vim.fn.col(".") - 1)
+  local depth = 0
+  for i = #line, 1, -1 do
+    local ch = line:sub(i, i)
+    if ch == ")" then
+      depth = depth + 1
+    elseif ch == "(" then
+      if depth == 0 then
+        return line:sub(1, i - 1):match("([%w_]+)%s*$")
+      end
+      depth = depth - 1
+    end
+  end
+end
+local function sig_clear()
+  sig.active = false
+  vim.api.nvim_echo({ { "" } }, false, {})
+end
+local function sig_show()
+  local client = vim.lsp.get_clients({ bufnr = 0, method = "textDocument/signatureHelp" })[1]
+  if not client then
+    return sig_clear()
+  end
+  if sig.pending then
+    sig.again = true -- you typed while waiting: ask once more when the answer arrives
+    return
+  end
+  sig.pending = true
+  local params = vim.lsp.util.make_position_params(0, client.offset_encoding)
+  client:request("textDocument/signatureHelp", params, function(err, result)
+    sig.pending = false
+    if not sig.active then
+      return
+    end
+    if sig.again then
+      sig.again = false
+      return sig_show()
+    end
+    if err or not result or not result.signatures or #result.signatures == 0 then
+      return sig_clear()
+    end
+    local sg = result.signatures[(result.activeSignature or 0) + 1] or result.signatures[1]
+    local label = sg.label:gsub("\n", " ")
+    local ap = sg.activeParameter or result.activeParameter or 0
+    local prm = sg.parameters and sg.parameters[ap + 1]
+    local a, b
+    if prm then
+      if type(prm.label) == "table" then
+        a, b = prm.label[1], prm.label[2]
+      else
+        local f = label:find(prm.label, 1, true)
+        if f then
+          a, b = f - 1, f - 1 + #prm.label
+        end
+      end
+    end
+    local fname = label:sub(1, 1) == "(" and sig_call_name()
+    if fname then
+      label = fname .. label
+      if a then
+        a, b = a + #fname, b + #fname
+      end
+    end
+    -- Fit on one line without a "Press ENTER" prompt; keep the active argument in view.
+    local room = math.max(10, vim.v.echospace - 1)
+    local start = 0
+    if #label > room and b and b > room then
+      start = math.max(0, math.min(a - 4, #label - room))
+    end
+    local function part(i, j)
+      return label:sub(math.max(i, start) + 1, math.min(j, start + room))
+    end
+    local chunks
+    if a then
+      chunks = { { part(0, a), "MinDashDim" }, { part(a, b), "MinDashKey" }, { part(b, #label), "MinDashDim" } }
+    else
+      chunks = { { part(0, #label), "MinDashDim" } }
+    end
+    vim.api.nvim_echo(chunks, false, {})
+  end, 0)
+end
+map("i", "<C-k>", function()
+  sig.active = true
+  sig_show()
+end, { desc = "Show signature (bottom line)" })
+local sig_group = vim.api.nvim_create_augroup("MinSignature", { clear = true })
+vim.api.nvim_create_autocmd({ "CursorMovedI", "TextChangedI" }, {
+  group = sig_group,
+  callback = function()
+    if sig.active then
+      sig_show()
+    end
+  end,
+})
+vim.api.nvim_create_autocmd("InsertLeave", {
+  group = sig_group,
+  callback = function()
+    if sig.active then
+      sig_clear()
+    end
+  end,
+})
 
 map("i", "<Tab>", function()
 	if vim.fn.pumvisible() == 1 then
