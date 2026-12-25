@@ -370,13 +370,35 @@ local function dash_hl()
 end
 dash_hl()
 
--- The moon: a 15x15 pixel disk with three faint craters, drawn two pixel rows
--- per line with half-block characters.
+-- How tall one character cell is compared to its width. The terminal reports its
+-- size in both cells and pixels, so this follows the font. Falls back to 2.
+local function cell_ratio()
+  local ok, ratio = pcall(function()
+    local ffi = require("ffi")
+    pcall(ffi.cdef, [[
+      typedef struct { unsigned short row, col, xpixel, ypixel; } min_winsize;
+      int ioctl(int, unsigned long, ...);
+    ]])
+    local size = ffi.new("min_winsize")
+    local TIOCGWINSZ = vim.fn.has("mac") == 1 and 0x40087468 or 0x5413
+    if ffi.C.ioctl(1, TIOCGWINSZ, size) ~= 0 or size.xpixel == 0 or size.ypixel == 0 then
+      return 2
+    end
+    return (size.ypixel / size.row) / (size.xpixel / size.col)
+  end)
+  return ok and ratio > 1 and ratio < 4 and ratio or 2
+end
+
+-- The moon: a 15 pixel wide disk with three faint craters, drawn two pixel rows
+-- per line with half-block characters. Half a cell is rarely exactly square, so
+-- the number of rows is adjusted to keep the disk round.
 local function dash_moon()
   local n, c = 15, 7
+  local h = math.floor(n * 2 / cell_ratio() + 0.5)
   local craters = { { 5, 5, 1.3 }, { 9, 8, 1.6 }, { 6, 10, 0.9 } }
-  local function px(x, y)
-    if y >= n or math.sqrt((x - c) ^ 2 + (y - c) ^ 2) > 7.2 then
+  local function px(x, row)
+    local y = (row + 0.5) * n / h - 0.5
+    if row >= h or math.sqrt((x - c) ^ 2 + (y - c) ^ 2) > 7.2 then
       return nil
     end
     for _, cr in ipairs(craters) do
@@ -387,7 +409,7 @@ local function dash_moon()
     return "m"
   end
   local rows = {}
-  for y = 0, n - 1, 2 do
+  for y = 0, h - 1, 2 do
     local cells = {}
     for x = 0, n - 1 do
       cells[#cells + 1] = { px(x, y), px(x, y + 1) }
